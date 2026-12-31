@@ -6,11 +6,14 @@
 <title>My Savings</title>
 <style>
 :root{--bg:#eef4f1;--card:#fff;--ink:#12372f;--line:#b9cfc6;--accent:#0f766e;--pen:#1d4ed8;--done:#ffe7a3;color-scheme:light}
-@media(prefers-color-scheme:dark){:root{--bg:#0e1c19;--card:#16302a;--ink:#e6f2ed;--line:#355b50;--accent:#2a9d8f;--pen:#1d4ed8;--done:#f2c14e;color-scheme:dark}}
+@media(prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#0e1c19;--card:#16302a;--ink:#e6f2ed;--line:#355b50;--accent:#2a9d8f;--pen:#1d4ed8;--done:#f2c14e;color-scheme:dark}}
+:root[data-theme="light"]{--bg:#eef4f1;--card:#fff;--ink:#12372f;--line:#b9cfc6;--accent:#0f766e;--pen:#1d4ed8;--done:#ffe7a3;color-scheme:light}
+:root[data-theme="dark"]{--bg:#0e1c19;--card:#16302a;--ink:#e6f2ed;--line:#355b50;--accent:#2a9d8f;--pen:#1d4ed8;--done:#f2c14e;color-scheme:dark}
 *{box-sizing:border-box}
 body{margin:0 auto;max-width:640px;padding:14px;background:var(--bg);color:var(--ink);font:16px system-ui,sans-serif}
 h1{margin:4px 0 12px;font:700 26px Georgia,serif}
 [hidden]{display:none!important}
+.tile{display:flex;flex-direction:column;align-items:center;gap:4px;padding:16px}
 .card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:14px;margin-bottom:12px}
 input,button{font:inherit;padding:10px 12px;border-radius:8px;border:1px solid var(--line);background:var(--card);color:var(--ink)}
 input{width:100%;margin-bottom:8px}
@@ -30,7 +33,7 @@ ul{padding:0;margin:0}
 </style>
 </head>
 <body>
-<h1>My Savings</h1>
+<header style="display:flex;justify-content:space-between;align-items:center"><h1>My Savings</h1><button id="themeToggle" type="button" style="width:44px;height:44px;border-radius:50%;padding:0;font-size:20px"></button></header>
 <p id="sync" role="status"></p>
 <p id="msg" role="status"></p>
 
@@ -75,10 +78,16 @@ ul{padding:0;margin:0}
     <div class="card"><ul id="list"></ul></div>
   </section>
 
-  <div class="row">
-    <button id="backup">Download backup</button>
-    <button id="out">Log out</button>
+  <div class="card">
+    <div style="font-weight:600;margin-bottom:8px">App Settings</div>
+    <div class="row">
+      <button id="backup" class="tile"><b>⬇ Export</b><small>Backup Download</small></button>
+      <button id="restore" class="tile"><b>⬆ Import</b><small>Backup Restore</small></button>
+    </div>
+    <input id="restoreFile" type="file" accept="application/json,.json" hidden>
+    <p style="font-size:13px;margin-bottom:0">Import replaces the current savings data in this account.</p>
   </div>
+  <button id="out">Log out</button>
 </div>
 
 <script>
@@ -99,7 +108,7 @@ setTimeout(() => {
 </script>
 <script type="module">
 import {initializeApp} from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
-import {getAuth,signInWithEmailAndPassword,onAuthStateChanged,signOut} from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
+import {getAuth,signInWithEmailAndPassword,onAuthStateChanged,signOut,setPersistence,inMemoryPersistence} from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
 import {getFirestore,doc,setDoc,onSnapshot,arrayUnion,arrayRemove,deleteField} from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 
 const fb=initializeApp({
@@ -112,9 +121,11 @@ const fb=initializeApp({
 });
 const auth=getAuth(fb),db=getFirestore(fb);
 const $=id=>document.getElementById(id);
+
+
 const rs=n=>"₹"+n.toLocaleString("en-IN");
 const say=t=>$("msg").textContent=t;
-let ref,stop,days=new Set(),months={},dayAt={},monthAt={},ready=false,meta;
+let ref,stop,days=new Set(),months={},dayAt={},monthAt={},dayGoal=0,ready=false,meta;
 const locked=t=>!!t&&Date.now()-t>=864e5;
 const stamp=list=>Object.fromEntries(list.map(k=>[k,Date.now()]));
 function status(){
@@ -243,8 +254,11 @@ $("in").addEventListener("click", login);
 }));
 $("out").onclick = () => signOut(auth).catch(e => say("Logout failed: " + (e.message || e.code)));
 
+// Keep authentication only in memory. Refreshing/reopening this page requires login again.
+await setPersistence(auth, inMemoryPersistence);
+
 onAuthStateChanged(auth, u => {
-  stop?.(); ready = false; days = new Set(); months = {}; dayAt = {}; monthAt = {}; meta = null; status();
+  stop?.(); ready = false; days = new Set(); months = {}; dayAt = {}; monthAt = {}; dayGoal=0; meta = null; status();
   $("login").hidden = !!u; $("app").hidden = !u; $("pass").value = "";
   if (!u) return;
   ref = doc(db, "users", u.uid, "data", "savings");
@@ -252,7 +266,7 @@ onAuthStateChanged(auth, u => {
   stop = onSnapshot(ref, { includeMetadataChanges: true }, s => {
     const v = s.data() || {};
     days = new Set(v.days || []); months = v.months || {};
-    dayAt = v.dayAt || {}; monthAt = v.monthAt || {};
+    dayAt = v.dayAt || {}; monthAt = v.monthAt || {}; dayGoal=Number(v.dayGoal)||0;
     meta = s.metadata;
     if (!ready) say("");
     ready = true; status(); draw();
@@ -264,11 +278,54 @@ onAuthStateChanged(auth, u => {
   say("Authentication status error: " + (e.message || e.code || "Unknown error"));
 });
 
+
+function applyTheme(theme){
+  document.documentElement.dataset.theme=theme;
+  localStorage.setItem("mySavingsTheme",theme);
+  $("themeToggle").textContent=theme==="dark"?"☀️":"🌙";
+  $("themeToggle").setAttribute("aria-label",theme==="dark"?"Switch to light mode":"Switch to dark mode");
+}
+const savedTheme=localStorage.getItem("mySavingsTheme");
+applyTheme(savedTheme==="dark"||savedTheme==="light"?savedTheme:(matchMedia("(prefers-color-scheme: dark)").matches?"dark":"light"));
+$("themeToggle").onclick=()=>applyTheme(document.documentElement.dataset.theme==="dark"?"light":"dark");
+
 $("backup").onclick=()=>{
-  if(!ready)return;
+  if(!ready)return say("Please wait until your savings have loaded.");
+  const data={version:2,days:[...days],months,dayAt,monthAt,dayGoal};
   const a=document.createElement("a");
-  a.href=URL.createObjectURL(new Blob([JSON.stringify({days:[...days],months})],{type:"application/json"}));
-  a.download="savings-backup.json";a.click();
+  const url=URL.createObjectURL(new Blob([JSON.stringify(data,null,2)],{type:"application/json"}));
+  a.href=url;a.download="my-savings-backup.json";a.click();
+  setTimeout(()=>URL.revokeObjectURL(url),1000);
+};
+
+$("restore").onclick=()=>ready?$("restoreFile").click():say("Please wait until your savings have loaded.");
+$("restoreFile").onchange=async()=>{
+  if(!ready)return say("Please wait until your savings have loaded.");
+  const file=$("restoreFile").files[0];
+  if(!file)return;
+  $("restoreFile").value="";
+  scrollTo(0,0);
+  try{
+    const data=JSON.parse(await file.text());
+    if(!data||!Array.isArray(data.days)||!data.months||typeof data.months!=="object"||Array.isArray(data.months))
+      return say("This backup file is not valid.");
+    const restoredDays=[...new Set(data.days.map(Number))];
+    if(restoredDays.some(n=>!Number.isInteger(n)||n<1||n>365))
+      return say("Backup contains invalid 365 Days entries.");
+    const restoredMonths={};
+    for(const [k,v] of Object.entries(data.months)){
+      if(!/^\d{4}-\d{2}$/.test(k)||!Number.isFinite(Number(v))||Number(v)<0)
+        return say("Backup contains invalid monthly savings data.");
+      restoredMonths[k]=Math.floor(Number(v));
+    }
+    const restoredDayAt=data.dayAt&&typeof data.dayAt==="object"?data.dayAt:{};
+    const restoredMonthAt=data.monthAt&&typeof data.monthAt==="object"?data.monthAt:{};
+    const restoredGoal=Number(data.dayGoal)||0;
+    if(restoredGoal<0)return say("Backup contains an invalid savings target.");
+    if(!confirm("Restore this backup? Your current savings data in this account will be replaced."))return;
+    await setDoc(ref,{days:restoredDays,months:restoredMonths,dayAt:restoredDayAt,monthAt:restoredMonthAt,dayGoal:restoredGoal});
+    say("Backup restored successfully.");
+  }catch(e){say("Could not restore backup: "+(e.message||"Invalid file or connection error."));}
 };
 </script>
 </body>
